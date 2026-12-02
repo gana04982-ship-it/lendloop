@@ -1,0 +1,72 @@
+{
+  "name": "LendLoop Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const err = $input.first().json;\nconst sanitized = {\n  workflow: err.workflow?.name || 'unknown',\n  executionId: err.execution?.id || 'unknown',\n  lastNodeExecuted: err.execution?.lastNodeExecuted || 'unknown',\n  errorMessage: String(err.execution?.error?.message || 'Unknown workflow error').slice(0, 400),\n  timestamp: new Date().toISOString(),\n  hasAlertWebhook: Boolean(process.env.N8N_NOTIFICATION_WEBHOOK_URL),\n  alertWebhook: process.env.N8N_NOTIFICATION_WEBHOOK_URL || ''\n};\nconsole.error('[LendLoop n8n Failure]', JSON.stringify(sanitized));\nreturn [{ json: sanitized }];"
+      },
+      "id": "sanitize-error",
+      "name": "Sanitize Error Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            { "value1": "={{ $json.hasAlertWebhook }}", "value2": true }
+          ]
+        }
+      },
+      "id": "if-alert-webhook",
+      "name": "Alert Webhook Set?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.alertWebhook }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { text: `[LendLoop n8n ERROR] ${$json.workflow} (${$json.lastNodeExecuted}): ${$json.errorMessage}`, executionId: $json.executionId } }}",
+        "options": { "timeout": 8000 }
+      },
+      "id": "send-error-alert",
+      "name": "Send Failure Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 220],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [[{ "node": "Sanitize Error Context", "type": "main", "index": 0 }]]
+    },
+    "Sanitize Error Context": {
+      "main": [[{ "node": "Alert Webhook Set?", "type": "main", "index": 0 }]]
+    },
+    "Alert Webhook Set?": {
+      "main": [
+        [{ "node": "Send Failure Alert", "type": "main", "index": 0 }],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

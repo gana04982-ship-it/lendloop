@@ -1,0 +1,37 @@
+services:
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: lendloop-n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_HOST=localhost
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://localhost:5678/
+      - GENERIC_TIMEZONE=UTC
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      - NODE_FUNCTION_ALLOW_BUILTIN=crypto
+      - LENDLOOP_WEBHOOK_SECRET=${N8N_WEBHOOK_SECRET}
+      - LENDLOOP_CONVEX_HTTP_URL=${CONVEX_SITE_URL}
+      - N8N_NOTIFICATION_WEBHOOK_URL=${N8N_NOTIFICATION_WEBHOOK_URL:-}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/home/node/workflows:ro
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: lendloop-web
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env.local
+    depends_on:
+      - n8n
+
+volumes:
+  n8n_data:

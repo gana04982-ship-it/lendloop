@@ -1,0 +1,153 @@
+{
+  "name": "LendLoop Request Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop/request-notification",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "lendloop-request-notification"
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = process.env.LENDLOOP_WEBHOOK_SECRET;\nif (!secret) {\n  throw new Error('Missing LENDLOOP_WEBHOOK_SECRET environment variable');\n}\nconst item = $input.first().json;\nconst headers = Object.fromEntries(\n  Object.entries(item.headers || {}).map(([k, v]) => [k.toLowerCase(), v])\n);\nconst sig = String(headers['x-lendloop-signature'] || '');\nconst ts = String(headers['x-lendloop-timestamp'] || '');\nconst rawBody = typeof item.rawBody === 'string' ? item.rawBody : JSON.stringify(item.body || {});\nconst tsNum = Number(ts);\nif (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {\n  return [{ json: { authorized: false, statusCode: 401, error: 'Expired or invalid timestamp' } }];\n}\nconst expected = 'sha256=' + crypto.createHmac('sha256', secret).update(`${ts}.${rawBody}`).digest('hex');\nconst sigBuf = Buffer.from(sig);\nconst expBuf = Buffer.from(expected);\nif (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {\n  return [{ json: { authorized: false, statusCode: 401, error: 'Invalid HMAC signature' } }];\n}\nconst payload = item.body || JSON.parse(rawBody);\nreturn [{\n  json: {\n    authorized: true,\n    idempotencyKey: String(payload.idempotencyKey || `${payload.loanId}:${payload.status}`),\n    loanId: String(payload.loanId),\n    eventType: String(payload.eventType || 'loan.status_changed'),\n    toolName: String(payload.toolName || 'Tool'),\n    status: String(payload.status || 'pending'),\n    startDate: String(payload.startDate || ''),\n    endDate: String(payload.endDate || ''),\n    recipientRole: String(payload.recipientRole || 'member'),\n    message: `[LendLoop] ${payload.toolName}: request ${payload.status} (${payload.startDate} to ${payload.endDate})`\n  }\n}];"
+      },
+      "id": "verify-hmac-and-minimize",
+      "name": "Verify HMAC & Minimize Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.authorized }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-authorized",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst webhookUrl = process.env.N8N_NOTIFICATION_WEBHOOK_URL;\nreturn [{\n  json: {\n    ...data,\n    hasExternalWebhook: Boolean(webhookUrl),\n    targetUrl: webhookUrl || '',\n    notificationBody: {\n      text: data.message,\n      loanId: data.loanId,\n      status: data.status,\n      idempotencyKey: data.idempotencyKey\n    }\n  }\n}];"
+      },
+      "id": "prepare-notification",
+      "name": "Prepare Notification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [940, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.hasExternalWebhook }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-webhook-configured",
+      "name": "External Webhook Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1160, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.targetUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.notificationBody }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "dispatch-notification",
+      "name": "Dispatch Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1400, 140],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, idempotencyKey: $('Prepare Notification').item.json.idempotencyKey } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-ok",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1640, 220]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: $json.error } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "respond-unauthorized",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [940, 440]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [[{ "node": "Verify HMAC & Minimize Payload", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC & Minimize Payload": {
+      "main": [[{ "node": "Signature Valid?", "type": "main", "index": 0 }]]
+    },
+    "Signature Valid?": {
+      "main": [
+        [{ "node": "Prepare Notification", "type": "main", "index": 0 }],
+        [{ "node": "Respond 401", "type": "main", "index": 0 }]
+      ]
+    },
+    "Prepare Notification": {
+      "main": [[{ "node": "External Webhook Configured?", "type": "main", "index": 0 }]]
+    },
+    "External Webhook Configured?": {
+      "main": [
+        [{ "node": "Dispatch Notification", "type": "main", "index": 0 }],
+        [{ "node": "Respond 200", "type": "main", "index": 0 }]
+      ]
+    },
+    "Dispatch Notification": {
+      "main": [[{ "node": "Respond 200", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LendLoop Error Handler"
+  }
+}
